@@ -16,6 +16,8 @@ export type AMQPClientArgs = ConnectionOptions & {
 
 type AMQPError = { code: number; message: string }
 
+const DEFAULT_PREFETCH = 1
+
 type ListenerRegistration = {
   onMessage: (msg: AMQPMessage<object>) => Promise<boolean>
   options?: ConsumeOptions
@@ -223,6 +225,11 @@ export class AMQPClient implements AMQPClientInterface {
     onMessage: (msg: AMQPMessage<T>) => Promise<boolean>,
     options?: ConsumeOptions
   ): Promise<void> {
+    // amqplib reads a prefetch of 0 as "no limit", so a falsy or fractional value must not reach the channel.
+    if (options?.prefetch !== undefined && (!Number.isInteger(options.prefetch) || options.prefetch < 1)) {
+      throw new RangeError(`prefetch must be a positive integer, got ${options.prefetch}`)
+    }
+
     await this.subscribe(queueName, onMessage, options)
 
     // Remember the registration only after a successful subscribe, so a failed
@@ -288,6 +295,7 @@ export class AMQPClient implements AMQPClientInterface {
     const channel = await this.getConsumerChannel({
       queueName,
       deadLetter: options?.deadLetter !== undefined ? options.deadLetter : true,
+      prefetch: options?.prefetch ?? DEFAULT_PREFETCH,
     })
 
     this.logger.info(`📬️ Starting to consume messages from queue: ${queueName}`)
@@ -366,10 +374,18 @@ export class AMQPClient implements AMQPClientInterface {
     return producer
   }
 
-  private async getConsumerChannel({ queueName, deadLetter }: { queueName: string; deadLetter: boolean }) {
+  private async getConsumerChannel({
+    queueName,
+    deadLetter,
+    prefetch,
+  }: {
+    queueName: string
+    deadLetter: boolean
+    prefetch: number
+  }) {
     this.logger.debug(`🗿 Asserting queue ${queueName} ${deadLetter ? 'with dead letter queue' : ''}`)
 
-    const channel = await this.createConsumerChannel(queueName, 1)
+    const channel = await this.createConsumerChannel(queueName, prefetch)
     const assertQueueOptions: amqp.Options.AssertQueue = {
       durable: true,
       exclusive: false,
@@ -420,7 +436,7 @@ export class AMQPClient implements AMQPClientInterface {
         await this.discardChannel(channel)
 
         try {
-          const replacementChannel = await this.createConsumerChannel(queueName, 1)
+          const replacementChannel = await this.createConsumerChannel(queueName, prefetch)
           const queue = await replacementChannel.checkQueue(queueName)
           if (queue.messageCount === 0) {
             this.logger.info(`🔄 Queue "${queueName}" is empty. Recreating it with new arguments.`)

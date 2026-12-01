@@ -292,6 +292,55 @@ describe('AMQPClient', () => {
     }, 50000)
   })
 
+  describe('When a listener sets a prefetch', () => {
+    it('should limit the consumer channel to that many unacknowledged messages', async () => {
+      const client = generateClient()
+
+      await client.createListener('test-queue', onMessageMock, { prefetch: 10 })
+
+      expect(mockChannel.prefetch).toHaveBeenCalledWith(10)
+    })
+
+    it('should handle that many messages at once', async () => {
+      const client = generateClient()
+      const pending: Array<() => void> = []
+      const onSlowMessage = vi.fn(() => new Promise<boolean>((resolve) => pending.push(() => resolve(true))))
+      await client.createListener('test-queue', onSlowMessage, { prefetch: 2 })
+      const consumeHandler = mockChannel.consume.mock.calls[0][1]
+      const delivery = { content: Buffer.from('{}'), properties: { headers: {} }, fields: { redelivered: false } }
+
+      consumeHandler(delivery)
+      consumeHandler(delivery)
+      await vi.waitFor(() => expect(onSlowMessage).toHaveBeenCalledTimes(2))
+
+      expect(mockChannel.ack).not.toHaveBeenCalled()
+      pending.forEach((resolve) => resolve())
+      await vi.waitFor(() => expect(mockChannel.ack).toHaveBeenCalledTimes(2))
+    })
+
+    it.each([0, -1, 1.5])('should reject a prefetch of %s without subscribing', async (prefetch) => {
+      const client = generateClient()
+
+      await expect(client.createListener('test-queue', onMessageMock, { prefetch })).rejects.toThrow(RangeError)
+      expect(mockChannel.consume).not.toHaveBeenCalled()
+    })
+
+    it('should keep the prefetch when it re-subscribes after reconnect', async () => {
+      vi.useFakeTimers()
+      const getHandler = (mock: Mock, event: string) => mock.mock.calls.find(([name]) => name === event)?.[1]
+      const client = generateClient({ reconnection: { initialDelay: 1, maxDelay: 2, maxAttempts: 5 } })
+      await client.createListener('test-queue', onMessageMock, { prefetch: 10 })
+      mockChannel.prefetch.mockClear()
+
+      getHandler(mockChannel.on as Mock, 'close')()
+      getHandler(mockConnection.on as Mock, 'close')()
+      await vi.advanceTimersByTimeAsync(1100)
+
+      expect(mockChannel.prefetch).toHaveBeenCalledWith(10)
+      vi.useRealTimers()
+    })
+  })
+
   describe('When using correlation IDs', () => {
     let client: AMQPClient
     beforeEach(async () => {
