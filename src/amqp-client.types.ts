@@ -36,6 +36,11 @@ export interface ConsumeOptions {
   deadLetter?: boolean
   /** Only process messages with matching correlation ID */
   correlationId?: string
+  /**
+   * How many unacknowledged messages this listener handles at once (default: 1).
+   * Must be a positive integer; the callback runs concurrently for up to this many messages.
+   */
+  prefetch?: number
 }
 
 /**
